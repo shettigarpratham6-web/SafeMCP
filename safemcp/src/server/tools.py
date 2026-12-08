@@ -26,3 +26,19 @@ def notion_get_page_content(page_id: str):
         page_id: ID of the Notion page.
     """
     return get_page_content(page_id)
+
+@mcp.tool()
+def notion_create_page(
+    parent_page_id: str,
+    title: str,
+    content: str
+):
+    """
+    Create a new child page inside a Notion page.
+
+    Args:
+        parent_page_id: ID of the parent Notion page.
+        title: Title of the new page.
+        content: Text content of the new page.
+    """
+    return create_page(parent_page_id, title, content)
