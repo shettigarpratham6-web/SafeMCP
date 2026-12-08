@@ -42,3 +42,50 @@ def search_pages(query: str, limit: int = 10):
         })
 
     return results
+
+def get_page_content(page_id: str):
+    """Retrieve text content from an accessible Notion page."""
+
+    if not page_id.strip():
+        raise ValueError("Page ID cannot be empty.")
+
+    blocks = []
+    cursor = None
+
+    while True:
+        params = {
+            "block_id": page_id,
+            "page_size": 100
+        }
+
+        if cursor:
+            params["start_cursor"] = cursor
+
+        response = notion.blocks.children.list(**params)
+
+        for block in response.get("results", []):
+            block_type = block.get("type")
+            block_data = block.get(block_type, {})
+
+            rich_text = block_data.get("rich_text", [])
+
+            text = "".join(
+                item.get("plain_text", "")
+                for item in rich_text
+            )
+
+            if text:
+                blocks.append({
+                    "type": block_type,
+                    "text": text
+                })
+
+        if not response.get("has_more"):
+            break
+
+        cursor = response.get("next_cursor")
+
+    return {
+        "page_id": page_id,
+        "content": blocks
+    }
