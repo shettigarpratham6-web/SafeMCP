@@ -89,3 +89,60 @@ def get_page_content(page_id: str):
         "page_id": page_id,
         "content": blocks
     }
+
+def create_page(
+    parent_page_id: str,
+    title: str,
+    content: str
+):
+    """Create a child page inside an accessible Notion page."""
+
+    if not parent_page_id.strip():
+        raise ValueError("Parent page ID cannot be empty.")
+
+    if not title.strip():
+        raise ValueError("Page title cannot be empty.")
+
+    if not content.strip():
+        raise ValueError("Page content cannot be empty.")
+
+    page = notion.pages.create(
+        parent={
+            "type": "page_id",
+            "page_id": parent_page_id
+        },
+        properties={
+            "title": {
+                "title": [
+                    {
+                        "text": {
+                            "content": title
+                        }
+                    }
+                ]
+            }
+        },
+        children=[
+            {
+                "object": "block",
+                "type": "paragraph",
+                "paragraph": {
+                    "rich_text": [
+                        {
+                            "type": "text",
+                            "text": {
+                                "content": content
+                            }
+                        }
+                    ]
+                }
+            }
+        ]
+    )
+
+    return {
+        "success": True,
+        "page_id": page.get("id"),
+        "title": title,
+        "url": page.get("url")
+    }
