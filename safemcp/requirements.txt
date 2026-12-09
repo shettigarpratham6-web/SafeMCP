@@ -2,4 +2,4 @@ mcp[cli]
 notion-client
 pydantic-settings
 python-dotenv
-
+pytest
