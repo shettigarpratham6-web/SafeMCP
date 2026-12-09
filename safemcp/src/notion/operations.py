@@ -146,3 +146,35 @@ def create_page(
         "title": title,
         "url": page.get("url")
     }
+
+
+def update_page_title(page_id: str, new_title: str):
+    """Update the title of an existing Notion page."""
+
+    if not page_id.strip():
+        raise ValueError("Page ID cannot be empty.")
+
+    if not new_title.strip():
+        raise ValueError("New title cannot be empty.")
+
+    page = notion.pages.update(
+        page_id=page_id,
+        properties={
+            "title": {
+                "title": [
+                    {
+                        "text": {
+                            "content": new_title
+                        }
+                    }
+                ]
+            }
+        }
+    )
+
+    return {
+        "success": True,
+        "page_id": page.get("id"),
+        "new_title": new_title,
+        "url": page.get("url")
+    }

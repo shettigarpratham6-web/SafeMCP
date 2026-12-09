@@ -3,7 +3,8 @@ from src.server.instance import mcp
 from src.notion.operations import (
     search_pages,
     get_page_content,
-    create_page
+    create_page,
+    update_page_title
 )
 
 @mcp.tool()
@@ -42,3 +43,15 @@ def notion_create_page(
         content: Text content of the new page.
     """
     return create_page(parent_page_id, title, content)
+
+
+@mcp.tool()
+def notion_update_page(page_id: str, new_title: str):
+    """
+    Update the title of an existing Notion page.
+
+    Args:
+        page_id: ID of the page to update.
+        new_title: New title for the page.
+    """
+    return update_page_title(page_id, new_title)
