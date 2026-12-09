@@ -10,6 +10,7 @@ class ApprovalStatus(str, Enum):
     APPROVED = "APPROVED"
     REJECTED = "REJECTED"
     EXPIRED = "EXPIRED"
+    EXECUTED = "EXECUTED"
 
 
 class ApprovalRequest(BaseModel):
