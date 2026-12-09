@@ -28,10 +28,15 @@ class ApprovalManager:
         self.requests[request.approval_id] = request
 
         return request.model_dump(mode="json")
-
     def get_request(self, approval_id: str):
 
+        self._expire_old_requests()
+
         return self.requests.get(approval_id)
+
+    
+
+
 
     def get_pending_requests(self):
 
@@ -90,6 +95,30 @@ class ApprovalManager:
             "message": "Request rejected",
             "approval_id": approval_id
         }
+    def mark_executed(self, approval_id: str):
+
+        request = self.get_request(approval_id)
+
+        if request is None:
+            return {
+            "success": False,
+            "error": "Approval request not found"
+        }
+
+        if request.status != ApprovalStatus.APPROVED:
+            return {
+            "success": False,
+            "error": "Request is not approved"
+        }
+
+        request.status = ApprovalStatus.EXECUTED
+        request.reviewed_at = datetime.now(timezone.utc)
+
+        return {
+        "success": True,
+        "message": "Request marked as executed",
+        "approval_id": approval_id
+    }
 
     def _expire_old_requests(self):
 
