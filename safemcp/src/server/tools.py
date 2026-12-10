@@ -1,4 +1,8 @@
 
+from typing import Annotated
+
+from pydantic import Field
+
 from src.server.instance import mcp
 
 from src.notion.operations import (
@@ -31,8 +35,47 @@ from src.security.audit import write_audit_log
 
 
 @mcp.tool()
-def notion_search_pages(query: str, limit: int = 10):
-    """Search accessible Notion pages."""
+def notion_search_pages(
+    query: Annotated[
+        str,
+        Field(
+            min_length=1,
+            max_length=200,
+            description=(
+                "Required search query text used to match accessible Notion page titles "
+                "(1 to 200 non-whitespace characters)."
+            ),
+        ),
+    ],
+    limit: Annotated[
+        int,
+        Field(
+            default=10,
+            ge=1,
+            le=20,
+            description=(
+                "Optional maximum number of matching Notion pages to return "
+                "(integer from 1 to 20, default: 10)."
+            ),
+        ),
+    ] = 10,
+):
+    """Search accessible Notion pages by title.
+
+    Read-only operation: does not modify any Notion data and executes directly
+    through the security pipeline without requiring human approval.
+
+    When to use:
+    - Use this tool to find Notion pages by keyword or title, or to discover
+      a page's `page_id` before calling `notion_get_page_content`,
+      `notion_create_page`, or `notion_update_page`.
+
+    Parameters:
+    - query: Required non-empty search string (1-200 characters; leading and
+      trailing whitespace is stripped, whitespace-only values are rejected).
+    - limit: Optional integer controlling the maximum number of results
+      returned (minimum 1, maximum 20, default 10).
+    """
 
     return secure_execute(
         "notion_search_pages",
@@ -43,8 +86,34 @@ def notion_search_pages(query: str, limit: int = 10):
 
 
 @mcp.tool()
-def notion_get_page_content(page_id: str):
-    """Retrieve Notion page content."""
+def notion_get_page_content(
+    page_id: Annotated[
+        str,
+        Field(
+            min_length=32,
+            max_length=36,
+            description=(
+                "Required Notion page ID as a 32-character hexadecimal string "
+                "or a 36-character hyphenated UUID (8-4-4-4-12)."
+            ),
+        ),
+    ],
+):
+    """Retrieve the text content of an accessible Notion page.
+
+    Read-only operation: does not modify any Notion data and executes directly
+    through the security pipeline without requiring human approval.
+
+    When to use:
+    - Use this tool when you already have a Notion `page_id` and need to read
+      the page's text blocks. If you do not know the `page_id`, call
+      `notion_search_pages` first.
+
+    Parameters:
+    - page_id: Required Notion page identifier. Must be a valid Notion UUID
+      formatted as either 32 hexadecimal characters (no hyphens) or 36
+      characters with hyphens (`8-4-4-4-12`).
+    """
 
     return secure_execute(
         "notion_get_page_content",
@@ -56,11 +125,55 @@ def notion_get_page_content(page_id: str):
 
 @mcp.tool()
 def notion_create_page(
-    parent_page_id: str,
-    title: str,
-    content: str
+    parent_page_id: Annotated[
+        str,
+        Field(
+            min_length=32,
+            max_length=36,
+            description=(
+                "Required parent Notion page ID where the child page will be created, "
+                "as a 32-character hexadecimal string or a 36-character hyphenated UUID (8-4-4-4-12)."
+            ),
+        ),
+    ],
+    title: Annotated[
+        str,
+        Field(
+            min_length=1,
+            max_length=100,
+            description=(
+                "Required title for the new Notion page "
+                "(1 to 100 non-whitespace characters)."
+            ),
+        ),
+    ],
+    content: Annotated[
+        str,
+        Field(
+            min_length=1,
+            max_length=2000,
+            description=(
+                "Required initial paragraph text content for the new Notion page "
+                "(1 to 2000 non-whitespace characters)."
+            ),
+        ),
+    ],
 ):
-    """Create a new Notion page. Requires human approval."""
+    """Create a new child Notion page under an existing parent page.
+
+    Write operation — human approval required: this tool does not create the
+    page immediately. Submitting a valid request creates a pending approval
+    request and returns an `approval_id` that must be approved and executed
+    through the human-in-the-loop (HITL) approval workflow before execution.
+
+    Parameters:
+    - parent_page_id: Required Notion ID of the existing parent page. Must be a
+      valid 32-character hexadecimal ID or 36-character hyphenated UUID (`8-4-4-4-12`).
+    - title: Required non-empty title for the new page (1-100 characters;
+      whitespace-only values are rejected).
+    - content: Required non-empty initial paragraph text for the new page
+      (1-2000 characters; whitespace-only values are rejected).
+    """
 
     return secure_execute(
         "notion_create_page",
@@ -75,8 +188,43 @@ def notion_create_page(
 
 
 @mcp.tool()
-def notion_update_page(page_id: str, new_title: str):
-    """Update an existing Notion page title. Requires human approval."""
+def notion_update_page(
+    page_id: Annotated[
+        str,
+        Field(
+            min_length=32,
+            max_length=36,
+            description=(
+                "Required Notion page ID to update, as a 32-character hexadecimal string "
+                "or a 36-character hyphenated UUID (8-4-4-4-12)."
+            ),
+        ),
+    ],
+    new_title: Annotated[
+        str,
+        Field(
+            min_length=1,
+            max_length=100,
+            description=(
+                "Required new title for the existing Notion page "
+                "(1 to 100 non-whitespace characters)."
+            ),
+        ),
+    ],
+):
+    """Update the title of an existing Notion page.
+
+    Write operation — human approval required: this tool does not update the
+    page immediately. Submitting a valid request creates a pending approval
+    request and returns an `approval_id` that must be approved and executed
+    through the human-in-the-loop (HITL) approval workflow before execution.
+
+    Parameters:
+    - page_id: Required Notion ID of the page to rename. Must be a valid
+      32-character hexadecimal ID or 36-character hyphenated UUID (`8-4-4-4-12`).
+    - new_title: Required non-empty replacement title (1-100 characters;
+      whitespace-only values are rejected).
+    """
 
     return secure_execute(
         "notion_update_page",
