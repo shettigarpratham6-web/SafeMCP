@@ -1,6 +1,7 @@
 
 from typing import Annotated
 
+from mcp.types import CallToolResult
 from pydantic import Field
 
 from src.server.instance import mcp
@@ -27,6 +28,7 @@ from src.security.schemas import (
 from src.security.approval import approval_manager
 
 from src.security.audit import write_audit_log
+from src.utils.responses import format_tool_execution_result
 
 
 # ==========================================
@@ -59,7 +61,7 @@ def notion_search_pages(
             ),
         ),
     ] = 10,
-):
+) -> CallToolResult:
     """Search accessible Notion pages by title.
 
     Read-only operation: does not modify any Notion data and executes directly
@@ -77,11 +79,15 @@ def notion_search_pages(
       returned (minimum 1, maximum 20, default 10).
     """
 
-    return secure_execute(
+    result = secure_execute(
         "notion_search_pages",
         SearchInput,
         {"query": query, "limit": limit},
         search_pages
+    )
+    return format_tool_execution_result(
+        result,
+        success_message="Notion pages retrieved successfully",
     )
 
 
@@ -98,7 +104,7 @@ def notion_get_page_content(
             ),
         ),
     ],
-):
+) -> CallToolResult:
     """Retrieve the text content of an accessible Notion page.
 
     Read-only operation: does not modify any Notion data and executes directly
@@ -115,11 +121,15 @@ def notion_get_page_content(
       characters with hyphens (`8-4-4-4-12`).
     """
 
-    return secure_execute(
+    result = secure_execute(
         "notion_get_page_content",
         PageInput,
         {"page_id": page_id},
         get_page_content
+    )
+    return format_tool_execution_result(
+        result,
+        success_message="Notion page content retrieved successfully",
     )
 
 
@@ -158,7 +168,7 @@ def notion_create_page(
             ),
         ),
     ],
-):
+) -> CallToolResult:
     """Create a new child Notion page under an existing parent page.
 
     Write operation — human approval required: this tool does not create the
@@ -175,7 +185,7 @@ def notion_create_page(
       (1-2000 characters; whitespace-only values are rejected).
     """
 
-    return secure_execute(
+    result = secure_execute(
         "notion_create_page",
         CreatePageInput,
         {
@@ -184,6 +194,10 @@ def notion_create_page(
             "content": content
         },
         create_page
+    )
+    return format_tool_execution_result(
+        result,
+        success_message="Notion page created successfully",
     )
 
 
@@ -211,7 +225,7 @@ def notion_update_page(
             ),
         ),
     ],
-):
+) -> CallToolResult:
     """Update the title of an existing Notion page.
 
     Write operation — human approval required: this tool does not update the
@@ -226,7 +240,7 @@ def notion_update_page(
       whitespace-only values are rejected).
     """
 
-    return secure_execute(
+    result = secure_execute(
         "notion_update_page",
         UpdatePageInput,
         {
@@ -234,6 +248,10 @@ def notion_update_page(
             "new_title": new_title
         },
         update_page_title
+    )
+    return format_tool_execution_result(
+        result,
+        success_message="Notion page title updated successfully",
     )
 
 
