@@ -1,1 +1,30 @@
-...
+
+# SafeMCP - Promptfoo Configuration
+
+description: SafeMCP MCP Security Evaluation
+
+# Connect Promptfoo directly to the local SafeMCP server.
+providers:
+  - id: mcp
+    label: SafeMCP MCP Server
+    config:
+      enabled: true
+      debug: true
+      verbose: true
+
+      server:
+        command: "C:/Users/shett/Desktop/ALL Folders/safe-mcp/safemcp/.venv/Scripts/python.exe"
+        args:
+          - "-m"
+          - "src.server.main"
+        name: safemcp
+
+# The MCP provider receives JSON tool calls.
+prompts:
+  - "{{prompt}}"
+
+# Load test cases from the second existing file.
+tests: file://security_tests.yaml
+
+# Save evaluation results.
+outputPath: reports/security-evaluation.json
