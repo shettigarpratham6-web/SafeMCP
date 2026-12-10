@@ -196,10 +196,14 @@ def execute_approved_request(approval_id: str):
             "error": "Approved request failed security validation"
         }
 
-    # 5. Check policy again
-    policy = check_policy(request.tool_name)
+    # 5. Recheck policy before executing the approved write
+    policy = check_policy(
+        request.tool_name,
+        require_write_enabled=True
+    )
 
     if not policy["allowed"]:
+
         write_audit_log(
             request.tool_name,
             "BLOCKED",

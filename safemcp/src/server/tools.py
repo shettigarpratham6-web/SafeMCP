@@ -8,7 +8,10 @@ from src.notion.operations import (
     update_page_title
 )
 
-from src.security.service import secure_execute
+from src.security.service import (
+    secure_execute,
+    execute_approved_request
+)
 
 from src.security.schemas import (
     SearchInput,
@@ -16,6 +19,15 @@ from src.security.schemas import (
     CreatePageInput,
     UpdatePageInput
 )
+
+from src.security.approval import approval_manager
+
+from src.security.audit import write_audit_log
+
+
+# ==========================================
+# EXISTING NOTION MCP TOOLS
+# ==========================================
 
 
 @mcp.tool()
@@ -48,7 +60,7 @@ def notion_create_page(
     title: str,
     content: str
 ):
-    """Create a new Notion page."""
+    """Create a new Notion page. Requires human approval."""
 
     return secure_execute(
         "notion_create_page",
@@ -64,7 +76,7 @@ def notion_create_page(
 
 @mcp.tool()
 def notion_update_page(page_id: str, new_title: str):
-    """Update an existing Notion page title."""
+    """Update an existing Notion page title. Requires human approval."""
 
     return secure_execute(
         "notion_update_page",
@@ -75,3 +87,87 @@ def notion_update_page(page_id: str, new_title: str):
         },
         update_page_title
     )
+
+
+# ==========================================
+# PHASE 4: HUMAN-IN-THE-LOOP APPROVAL TOOLS
+# ==========================================
+
+
+@mcp.tool()
+def notion_list_pending_approvals():
+    """List all Notion operations waiting for human approval."""
+
+    pending_requests = approval_manager.get_pending_requests()
+
+    return {
+        "success": True,
+        "total": len(pending_requests),
+        "pending_approvals": pending_requests
+    }
+
+
+@mcp.tool()
+def notion_approve_request(approval_id: str):
+    """Approve a pending Notion operation."""
+
+    result = approval_manager.approve_request(approval_id)
+
+    if result["success"]:
+
+        write_audit_log(
+            "notion_approve_request",
+            "APPROVED",
+            f"Approval request {approval_id} approved"
+        )
+
+    else:
+
+        write_audit_log(
+            "notion_approve_request",
+            "BLOCKED",
+            result["error"]
+        )
+
+    return result
+
+
+@mcp.tool()
+def notion_reject_request(approval_id: str):
+    """Reject a pending Notion operation."""
+
+    result = approval_manager.reject_request(approval_id)
+
+    if result["success"]:
+
+        write_audit_log(
+            "notion_reject_request",
+            "REJECTED",
+            f"Approval request {approval_id} rejected"
+        )
+
+    else:
+
+        write_audit_log(
+            "notion_reject_request",
+            "BLOCKED",
+            result["error"]
+        )
+
+    return result
+
+
+
+
+@mcp.tool()
+def notion_execute_approved_request(approval_id: str):
+    """
+    Execute a Notion operation after human approval.
+
+    The security pipeline checks approval status,
+    input validation, guardrails and write policy
+    before executing the operation.
+    """
+
+    return execute_approved_request(approval_id)
+
