@@ -104,3 +104,34 @@ def test_policy_loaded_from_config_file_and_fail_closed_on_invalid(tmp_path, mon
     )
     assert res["success"] is False
     assert res["error_code"] == ErrorCode.POLICY_DENIED.value
+
+
+def test_authorization_enforced_across_all_tools_and_disabled_writes(monkeypatch):
+    monkeypatch.setattr(settings, "allow_write_operations", False)
+    monkeypatch.setattr(settings, "client_roles", {"reader-1": "reader", "writer-1": "writer"})
+    monkeypatch.setattr(service, "write_audit_log", lambda *args: None)
+
+    # Reader can search/read/list, but cannot create/update/approve/reject/execute
+    for allowed_tool in ("notion_search_pages", "notion_get_page_content", "notion_list_pending_approvals"):
+        assert authorize_client(allowed_tool, "reader-1")["allowed"] is True
+
+    for denied_tool in (
+        "notion_create_page",
+        "notion_update_page",
+        "notion_approve_request",
+        "notion_reject_request",
+        "notion_execute_approved_request",
+    ):
+        assert authorize_client(denied_tool, "reader-1")["allowed"] is False
+
+    # Writer cannot execute approved requests directly or approve requests
+    approval = approval_manager.create_request(
+        "notion_create_page",
+        {"parent_page_id": VALID_UUID, "title": "T", "content": "Body"},
+    )
+    approval_manager.approve_request(approval["approval_id"])
+
+    monkeypatch.setattr(settings, "allow_write_operations", True)
+    exec_res = service.execute_approved_request(approval["approval_id"], client_id="writer-1")
+    assert exec_res["success"] is False
+    assert exec_res["error_code"] == ErrorCode.POLICY_DENIED.value

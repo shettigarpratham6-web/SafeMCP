@@ -5,7 +5,9 @@ from src.security.approval import ApprovalManager, approval_manager
 from src.security.approval_models import ApprovalStatus
 from src.security.rate_limit import rate_limiter
 from src.security.schemas import CreatePageInput
+from src.server import tools
 from src.utils.config import settings
+from src.utils.responses import ErrorCode
 
 
 VALID_UUID = "12345678-1234-1234-1234-123456789012"
@@ -114,3 +116,47 @@ def test_human_approval_interface_approve_and_reject(monkeypatch, tmp_path):
     assert manager.get_request(r1["approval_id"]).status == ApprovalStatus.APPROVED
     assert manager.get_request(r2["approval_id"]).status == ApprovalStatus.REJECTED
     assert any("notion_create_page" in line for line in outputs)
+
+
+def test_hitl_rejects_invalid_nonexistent_expired_and_unauthorized_requests(monkeypatch):
+    monkeypatch.setattr(settings, "allow_write_operations", True)
+    monkeypatch.setattr(service, "write_audit_log", lambda *args: None)
+    monkeypatch.setattr(tools, "write_audit_log", lambda *args: None)
+
+    # Invalid & non-existent approval IDs
+    assert tools.notion_approve_request("not-a-uuid")["error_code"] == ErrorCode.VALIDATION_ERROR.value
+    assert tools.notion_reject_request("not-a-uuid")["error_code"] == ErrorCode.VALIDATION_ERROR.value
+    assert tools.notion_execute_approved_request("not-a-uuid")["error_code"] == ErrorCode.VALIDATION_ERROR.value
+
+    missing_res = service.execute_approved_request(VALID_UUID)
+    assert missing_res["success"] is False
+    assert missing_res["error_code"] == ErrorCode.NOT_FOUND.value
+
+    # Expired request cannot be approved or executed
+    exp = approval_manager.create_request(
+        "notion_create_page",
+        {"parent_page_id": VALID_UUID, "title": "Expired", "content": "Body"},
+    )
+    req_obj = approval_manager.requests[exp["approval_id"]]
+    req_obj.expires_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+    assert approval_manager.approve_request(exp["approval_id"])["success"] is False
+    exp_exec = service.execute_approved_request(exp["approval_id"])
+    assert exp_exec["success"] is False
+    assert exp_exec["error_code"] == ErrorCode.APPROVAL_EXPIRED.value
+
+    # Rejected request cannot be approved or executed
+    rej = approval_manager.create_request(
+        "notion_create_page",
+        {"parent_page_id": VALID_UUID, "title": "Rejected", "content": "Body"},
+    )
+    assert approval_manager.reject_request(rej["approval_id"])["success"] is True
+    assert approval_manager.approve_request(rej["approval_id"])["success"] is False
+    rej_exec = service.execute_approved_request(rej["approval_id"])
+    assert rej_exec["success"] is False
+    assert rej_exec["error_code"] == ErrorCode.APPROVAL_REJECTED.value
+
+    # Unauthorized approval tool call blocked by policy
+    monkeypatch.setattr(tools, "authorize_client", lambda *args, **kwargs: {"allowed": False, "reason": "Denied"})
+    unauth = tools.notion_approve_request(VALID_UUID)
+    assert unauth["success"] is False
+    assert unauth["error_code"] == ErrorCode.POLICY_DENIED.value
