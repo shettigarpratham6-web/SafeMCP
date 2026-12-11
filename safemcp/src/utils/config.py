@@ -13,6 +13,9 @@ class Settings(BaseSettings):
     # Security audit log location
     audit_log_path: str = "logs/security_audit.jsonl"
 
+    # Persistent approval storage
+    approval_db_path: str = "logs/approvals.db"
+
     # Per-client rate limiting
     rate_limit_max_requests: int = 60
     rate_limit_window_seconds: int = 60
