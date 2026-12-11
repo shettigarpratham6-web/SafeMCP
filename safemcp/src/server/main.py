@@ -112,8 +112,9 @@ def main() -> int:
         if _is_disconnect_exception(exc):
             log_stderr("MCP client disconnected; shutting down SafeMCP server.")
             return 0
-        log_stderr(f"Unexpected server runtime error: {type(exc).__name__}: {exc}")
-        traceback.print_exc(file=sys.stderr)
+        from src.security.redaction import redact_text
+
+        log_stderr(f"Unexpected server runtime error: {type(exc).__name__}: {redact_text(str(exc))}")
         return 1
 
     finally:

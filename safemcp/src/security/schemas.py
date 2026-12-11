@@ -6,17 +6,34 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 NOTION_ID_PATTERN = re.compile(
     r"^(?:[0-9a-fA-F]{32}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
 )
+UUID_PATTERN = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+)
 
 
-def _validate_non_empty_text(value: str) -> str:
-    """Reject empty or whitespace-only text without modifying non-empty values."""
-    if isinstance(value, str) and not value.strip():
+def _reject_control_chars(value: str, allow_newlines: bool = False) -> str:
+    """Reject null bytes and unexpected ASCII control characters."""
+    if not isinstance(value, str):
+        raise ValueError("Value must be a string.")
+    allowed = {"\n", "\r", "\t"} if allow_newlines else set()
+    for ch in value:
+        code = ord(ch)
+        if (code < 32 or code == 127) and ch not in allowed:
+            raise ValueError("Value contains disallowed control characters.")
+    return value
+
+
+def _validate_non_empty_text(value: str, allow_newlines: bool = False) -> str:
+    """Reject control characters and empty or whitespace-only text."""
+    _reject_control_chars(value, allow_newlines=allow_newlines)
+    if not value.strip():
         raise ValueError("Value must not be empty or whitespace-only.")
     return value
 
 
 def _validate_notion_id(value: str) -> str:
     """Validate Notion page ID as 32-char hex or 36-char hyphenated UUID."""
+    _reject_control_chars(value)
     if not NOTION_ID_PATTERN.fullmatch(value):
         raise ValueError(
             "Invalid Notion page ID format. Expected a 32-character hexadecimal ID "
@@ -53,6 +70,13 @@ class SearchInput(BaseModel):
     @classmethod
     def validate_query_not_blank(cls, value: str) -> str:
         return _validate_non_empty_text(value)
+
+    @field_validator("limit", mode="before")
+    @classmethod
+    def validate_limit_strict_int(cls, value: object) -> int:
+        if not isinstance(value, int) or isinstance(value, bool):
+            raise ValueError("Limit must be an integer.")
+        return value
 
 
 class PageInput(BaseModel):
@@ -114,10 +138,15 @@ class CreatePageInput(BaseModel):
     def validate_parent_page_id(cls, value: str) -> str:
         return _validate_notion_id(value)
 
-    @field_validator("title", "content", mode="before")
+    @field_validator("title", mode="before")
     @classmethod
-    def validate_text_not_blank(cls, value: str) -> str:
+    def validate_title_not_blank(cls, value: str) -> str:
         return _validate_non_empty_text(value)
+
+    @field_validator("content", mode="before")
+    @classmethod
+    def validate_content_not_blank(cls, value: str) -> str:
+        return _validate_non_empty_text(value, allow_newlines=True)
 
 
 class UpdatePageInput(BaseModel):
@@ -153,3 +182,24 @@ class UpdatePageInput(BaseModel):
     @classmethod
     def validate_new_title_not_blank(cls, value: str) -> str:
         return _validate_non_empty_text(value)
+
+
+class ApprovalIdInput(BaseModel):
+    """Validated input schema for HITL approval operations."""
+
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+
+    approval_id: str = Field(
+        ...,
+        min_length=36,
+        max_length=36,
+        description="Approval request UUID (8-4-4-4-12).",
+    )
+
+    @field_validator("approval_id")
+    @classmethod
+    def validate_approval_id(cls, value: str) -> str:
+        _reject_control_chars(value)
+        if not UUID_PATTERN.fullmatch(value):
+            raise ValueError("Invalid approval ID format. Expected a UUID (8-4-4-4-12).")
+        return value

@@ -19,16 +19,19 @@ from src.security.service import (
 )
 
 from src.security.schemas import (
-    SearchInput,
-    PageInput,
+    ApprovalIdInput,
     CreatePageInput,
-    UpdatePageInput
+    PageInput,
+    SearchInput,
+    UpdatePageInput,
 )
 
 from src.security.approval import approval_manager
-
 from src.security.audit import write_audit_log
-from src.utils.responses import format_tool_execution_result
+from src.security.policy import check_policy
+from src.security.rate_limit import rate_limiter
+from src.security.redaction import redact_data
+from src.utils.responses import ErrorCode, format_tool_execution_result
 
 
 # ==========================================
@@ -260,69 +263,112 @@ def notion_update_page(
 # ==========================================
 
 
+def _hitl_preflight(tool_name: str, approval_id: str | None = None) -> tuple[str | None, dict | None]:
+    """Run rate limit, policy, and optional approval_id validation (fail closed)."""
+    try:
+        allowed, retry_after = rate_limiter.check("default")
+        if not allowed:
+            write_audit_log(tool_name, "BLOCKED", f"Rate limit exceeded (retry_after={retry_after}s)")
+            return None, {
+                "success": False,
+                "error_code": ErrorCode.RATE_LIMITED.value,
+                "error": f"Rate limit exceeded. Retry after {retry_after} seconds.",
+                "retryable": True,
+            }
+
+        policy = check_policy(tool_name)
+        if not isinstance(policy, dict) or not policy.get("allowed", False):
+            reason = policy.get("reason", "Operation denied by policy") if isinstance(policy, dict) else "Operation denied by policy"
+            write_audit_log(tool_name, "BLOCKED", reason)
+            return None, {
+                "success": False,
+                "error_code": ErrorCode.POLICY_DENIED.value,
+                "error": reason,
+                "retryable": False,
+            }
+
+        if approval_id is not None:
+            validated = ApprovalIdInput.model_validate({"approval_id": approval_id})
+            return validated.approval_id, None
+
+        return None, None
+    except Exception:
+        write_audit_log(tool_name, "BLOCKED", "HITL preflight validation failed")
+        return None, {
+            "success": False,
+            "error_code": ErrorCode.VALIDATION_ERROR.value,
+            "error": "The provided input parameters are invalid.",
+            "retryable": False,
+        }
+
+
 @mcp.tool()
 def notion_list_pending_approvals():
     """List all Notion operations waiting for human approval."""
 
+    _, err = _hitl_preflight("notion_list_pending_approvals")
+    if err is not None:
+        return err
+
     pending_requests = approval_manager.get_pending_requests()
 
-    return {
+    return redact_data({
         "success": True,
         "total": len(pending_requests),
-        "pending_approvals": pending_requests
-    }
+        "pending_approvals": pending_requests,
+    })
 
 
 @mcp.tool()
 def notion_approve_request(approval_id: str):
     """Approve a pending Notion operation."""
 
-    result = approval_manager.approve_request(approval_id)
+    validated_id, err = _hitl_preflight("notion_approve_request", approval_id)
+    if err is not None:
+        return err
+
+    result = approval_manager.approve_request(validated_id)
 
     if result["success"]:
-
         write_audit_log(
             "notion_approve_request",
             "APPROVED",
-            f"Approval request {approval_id} approved"
+            f"Approval request {validated_id} approved",
         )
-
     else:
-
         write_audit_log(
             "notion_approve_request",
             "BLOCKED",
-            result["error"]
+            result["error"],
         )
 
-    return result
+    return redact_data(result)
 
 
 @mcp.tool()
 def notion_reject_request(approval_id: str):
     """Reject a pending Notion operation."""
 
-    result = approval_manager.reject_request(approval_id)
+    validated_id, err = _hitl_preflight("notion_reject_request", approval_id)
+    if err is not None:
+        return err
+
+    result = approval_manager.reject_request(validated_id)
 
     if result["success"]:
-
         write_audit_log(
             "notion_reject_request",
             "REJECTED",
-            f"Approval request {approval_id} rejected"
+            f"Approval request {validated_id} rejected",
         )
-
     else:
-
         write_audit_log(
             "notion_reject_request",
             "BLOCKED",
-            result["error"]
+            result["error"],
         )
 
-    return result
-
-
+    return redact_data(result)
 
 
 @mcp.tool()
@@ -335,5 +381,9 @@ def notion_execute_approved_request(approval_id: str):
     before executing the operation.
     """
 
-    return execute_approved_request(approval_id)
+    validated_id, err = _hitl_preflight("notion_execute_approved_request", approval_id)
+    if err is not None:
+        return err
+
+    return execute_approved_request(validated_id)
 

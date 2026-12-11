@@ -4,6 +4,8 @@ from typing import Any
 
 from mcp.types import CallToolResult, TextContent
 
+from src.security.redaction import redact_data, redact_text
+
 
 class ErrorCode(str, Enum):
     """Standardized SafeMCP error codes."""
@@ -11,6 +13,7 @@ class ErrorCode(str, Enum):
     VALIDATION_ERROR = "VALIDATION_ERROR"
     SECURITY_BLOCKED = "SECURITY_BLOCKED"
     POLICY_DENIED = "POLICY_DENIED"
+    RATE_LIMITED = "RATE_LIMITED"
     APPROVAL_REQUIRED = "APPROVAL_REQUIRED"
     APPROVAL_REJECTED = "APPROVAL_REJECTED"
     APPROVAL_EXPIRED = "APPROVAL_EXPIRED"
@@ -25,10 +28,11 @@ def success_response(
     message: str = "Operation completed successfully",
 ) -> dict[str, Any]:
     """Build a standardized JSON-serializable success response."""
+    safe_data = {} if data is None else redact_data(data)
     return {
         "ok": True,
-        "message": message,
-        "data": {} if data is None else data,
+        "message": redact_text(message),
+        "data": safe_data,
         "error": None,
     }
 
@@ -44,11 +48,11 @@ def error_response(
     normalized_code = ErrorCode(code).value if not isinstance(code, ErrorCode) else code.value
     return {
         "ok": False,
-        "message": top_message,
-        "data": data,
+        "message": redact_text(top_message),
+        "data": redact_data(data),
         "error": {
             "code": normalized_code,
-            "message": message,
+            "message": redact_text(message),
             "retryable": bool(retryable),
         },
     }
@@ -56,10 +60,11 @@ def error_response(
 
 def to_mcp_tool_result(payload: dict[str, Any]) -> CallToolResult:
     """Wrap a structured response dict in an MCP CallToolResult with is_error set."""
+    safe_payload = redact_data(payload)
     return CallToolResult(
-        content=[TextContent(type="text", text=json.dumps(payload))],
-        structured_content=payload,
-        is_error=not bool(payload.get("ok", False)),
+        content=[TextContent(type="text", text=json.dumps(safe_payload))],
+        structured_content=safe_payload,
+        is_error=not bool(safe_payload.get("ok", False)),
     )
 
 

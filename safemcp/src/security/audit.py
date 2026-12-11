@@ -3,6 +3,7 @@ import json
 import os
 from datetime import datetime, timezone
 
+from src.security.redaction import redact_text
 from src.utils.config import settings
 
 
@@ -19,9 +20,9 @@ def write_audit_log(
 
     event = {
         "timestamp": datetime.now(timezone.utc).isoformat(),
-        "tool": tool_name,
-        "status": status,
-        "reason": reason
+        "tool": redact_text(str(tool_name)),
+        "status": redact_text(str(status)),
+        "reason": redact_text(str(reason)),
     }
 
     with open(log_path, "a", encoding="utf-8") as file:

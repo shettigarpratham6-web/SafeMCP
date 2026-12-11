@@ -16,7 +16,15 @@ from src.security.schemas import (
 )
 
 from src.security.guardrails import inspect_input
-from src.security.policy import check_policy, WRITE_TOOLS
+from src.security.policy import (
+    READ_TOOLS,
+    WRITE_TOOLS,
+    ToolPermission,
+    check_policy,
+    get_tool_permission,
+)
+from src.security.rate_limit import rate_limiter
+from src.security.redaction import redact_data
 from src.security.audit import write_audit_log
 
 from src.security.approval import approval_manager
@@ -107,6 +115,14 @@ TOOL_REGISTRY = {
 
 def _validate_with_error(tool_name, schema, arguments):
     """Validate arguments and inspect guardrails, returning (safe_args, error_code, error_message)."""
+    if not isinstance(arguments, dict):
+        write_audit_log(tool_name, "BLOCKED", "Invalid arguments container type")
+        return (
+            None,
+            ErrorCode.VALIDATION_ERROR.value,
+            "The provided input parameters are invalid.",
+        )
+
     try:
         validated = schema.model_validate(arguments)
         safe_arguments = validated.model_dump()
@@ -126,7 +142,7 @@ def _validate_with_error(tool_name, schema, arguments):
 
     inspection = inspect_input(safe_arguments)
 
-    if not inspection["safe"]:
+    if not isinstance(inspection, dict) or not inspection.get("safe", False):
 
         write_audit_log(
             tool_name,
@@ -149,93 +165,127 @@ def validate_request(tool_name, schema, arguments):
     return safe_arguments
 
 
+def _fail_closed_response(tool_name: str, reason: str = "Security evaluation failed") -> dict:
+    try:
+        write_audit_log(tool_name, "BLOCKED", reason)
+    except Exception:
+        pass
+    return {
+        "success": False,
+        "error_code": ErrorCode.SECURITY_BLOCKED.value,
+        "error": "Request blocked due to a security check failure.",
+        "retryable": False,
+    }
+
+
 def secure_execute(
     tool_name: str,
     schema,
     arguments: dict,
     operation,
-    write: bool = False
+    write: bool = False,
+    client_id: str = "default",
 ):
+    try:
+        # 0. Enforce per-client rate limiting
+        allowed, retry_after = rate_limiter.check(client_id)
+        if not allowed:
+            write_audit_log(
+                tool_name,
+                "BLOCKED",
+                f"Rate limit exceeded (retry_after={retry_after}s)",
+            )
+            return {
+                "success": False,
+                "error_code": ErrorCode.RATE_LIMITED.value,
+                "error": f"Rate limit exceeded. Retry after {retry_after} seconds.",
+                "retryable": True,
+            }
 
-    # 1. Validate input and inspect guardrails
-    safe_arguments, error_code, error_message = _validate_with_error(
-        tool_name,
-        schema,
-        arguments
-    )
-
-    if safe_arguments is None:
-        return {
-            "success": False,
-            "error_code": error_code,
-            "error": error_message,
-            "retryable": False,
-        }
-
-    # 2. Check security policy
-    policy = check_policy(tool_name)
-
-    if not policy["allowed"]:
-
-        write_audit_log(
+        # 1. Validate input and inspect guardrails
+        safe_arguments, error_code, error_message = _validate_with_error(
             tool_name,
-            "BLOCKED",
-            policy["reason"]
+            schema,
+            arguments,
         )
 
-        return {
-            "success": False,
-            "error_code": ErrorCode.POLICY_DENIED.value,
-            "error": policy["reason"],
-            "retryable": False,
-        }
+        if safe_arguments is None:
+            return {
+                "success": False,
+                "error_code": error_code,
+                "error": error_message,
+                "retryable": False,
+            }
 
-    # 3. Require human approval for write operations
-    if tool_name in WRITE_TOOLS:
+        # 2. Check security policy (fail closed if malformed/denied)
+        policy = check_policy(tool_name)
+        if not isinstance(policy, dict) or not policy.get("allowed", False):
+            reason = (
+                policy.get("reason", "Operation denied by policy")
+                if isinstance(policy, dict)
+                else "Operation denied by policy"
+            )
+            write_audit_log(tool_name, "BLOCKED", reason)
+            return {
+                "success": False,
+                "error_code": ErrorCode.POLICY_DENIED.value,
+                "error": reason,
+                "retryable": False,
+            }
 
-        approval = approval_manager.create_request(
-            tool_name,
-            safe_arguments
-        )
+        # 3. Enforce tool-level access control: write tools must go through HITL
+        permission = get_tool_permission(tool_name)
+        if tool_name in WRITE_TOOLS or permission == ToolPermission.WRITE:
+            approval = approval_manager.create_request(
+                tool_name,
+                safe_arguments,
+            )
+            write_audit_log(
+                tool_name,
+                "PENDING_APPROVAL",
+                "Human approval required",
+            )
+            return {
+                "success": True,
+                "approval_required": True,
+                "approval_id": approval["approval_id"],
+                "status": approval.get("status", ApprovalStatus.PENDING.value),
+                "message": "Operation is waiting for human approval",
+            }
 
-        write_audit_log(
-            tool_name,
-            "PENDING_APPROVAL",
-            "Human approval required"
-        )
-
-        return {
-            "success": True,
-            "approval_required": True,
-            "approval_id": approval["approval_id"],
-            "status": approval.get("status", ApprovalStatus.PENDING.value),
-            "message": "Operation is waiting for human approval"
-        }
+        if write or (tool_name not in READ_TOOLS and permission != ToolPermission.READ_ONLY):
+            write_audit_log(tool_name, "BLOCKED", "Tool is not authorized for direct execution")
+            return {
+                "success": False,
+                "error_code": ErrorCode.POLICY_DENIED.value,
+                "error": "Tool is not authorized for direct execution.",
+                "retryable": False,
+            }
+    except Exception:
+        return _fail_closed_response(tool_name)
 
     # 4. Execute read operations directly
     try:
-
         result = operation(**safe_arguments)
 
         write_audit_log(
             tool_name,
             "SUCCESS",
-            "Read operation executed successfully"
+            "Read operation executed successfully",
         )
 
         return {
             "success": True,
-            "data": result
+            "data": redact_data(result),
         }
 
     except Exception as exc:
-
         error_code, safe_message, retryable = _classify_execution_exception(exc)
 
         write_audit_log(
             tool_name,
             "ERROR",
-            f"Operation failed ({error_code})"
+            f"Operation failed ({error_code})",
         )
 
         return {
@@ -246,99 +296,124 @@ def secure_execute(
         }
 
 
-def execute_approved_request(approval_id: str):
+def execute_approved_request(approval_id: str, client_id: str = "default"):
+    try:
+        allowed, retry_after = rate_limiter.check(client_id)
+        if not allowed:
+            write_audit_log(
+                "notion_execute_approved_request",
+                "BLOCKED",
+                f"Rate limit exceeded (retry_after={retry_after}s)",
+            )
+            return {
+                "success": False,
+                "error_code": ErrorCode.RATE_LIMITED.value,
+                "error": f"Rate limit exceeded. Retry after {retry_after} seconds.",
+                "retryable": True,
+            }
 
-    # 1. Retrieve approval request
-    request = approval_manager.get_request(approval_id)
+        if not isinstance(approval_id, str) or not approval_id.strip():
+            return {
+                "success": False,
+                "error_code": ErrorCode.VALIDATION_ERROR.value,
+                "error": "Invalid approval ID.",
+                "retryable": False,
+            }
 
-    if request is None:
-        return {
-            "success": False,
-            "error_code": ErrorCode.NOT_FOUND.value,
-            "error": "Approval request not found",
-            "retryable": False,
-        }
+        # 1. Retrieve approval request
+        request = approval_manager.get_request(approval_id)
 
-    # 2. Ensure the request was approved
-    if request.status != ApprovalStatus.APPROVED:
-        if request.status == ApprovalStatus.REJECTED:
-            status_code = ErrorCode.APPROVAL_REJECTED.value
-        elif request.status == ApprovalStatus.EXPIRED:
-            status_code = ErrorCode.APPROVAL_EXPIRED.value
-        else:
-            status_code = ErrorCode.APPROVAL_REQUIRED.value
+        if request is None:
+            return {
+                "success": False,
+                "error_code": ErrorCode.NOT_FOUND.value,
+                "error": "Approval request not found",
+                "retryable": False,
+            }
 
-        return {
-            "success": False,
-            "error_code": status_code,
-            "error": f"Request is not approved: {request.status.value}",
-            "retryable": False,
-        }
+        # 2. Ensure the request was approved
+        if request.status != ApprovalStatus.APPROVED:
+            if request.status == ApprovalStatus.REJECTED:
+                status_code = ErrorCode.APPROVAL_REJECTED.value
+            elif request.status == ApprovalStatus.EXPIRED:
+                status_code = ErrorCode.APPROVAL_EXPIRED.value
+            else:
+                status_code = ErrorCode.APPROVAL_REQUIRED.value
 
-    # 3. Only registered write tools can execute here
-    if request.tool_name not in WRITE_TOOLS:
-        return {
-            "success": False,
-            "error_code": ErrorCode.POLICY_DENIED.value,
-            "error": "Only registered write operations can use this workflow",
-            "retryable": False,
-        }
+            return {
+                "success": False,
+                "error_code": status_code,
+                "error": f"Request is not approved: {request.status.value}",
+                "retryable": False,
+            }
 
-    if request.tool_name not in TOOL_REGISTRY:
-        return {
-            "success": False,
-            "error_code": ErrorCode.POLICY_DENIED.value,
-            "error": "Unregistered tool",
-            "retryable": False,
-        }
+        # 3. Only registered write tools can execute here
+        if request.tool_name not in WRITE_TOOLS:
+            return {
+                "success": False,
+                "error_code": ErrorCode.POLICY_DENIED.value,
+                "error": "Only registered write operations can use this workflow",
+                "retryable": False,
+            }
 
-    schema, operation = TOOL_REGISTRY[request.tool_name]
+        if request.tool_name not in TOOL_REGISTRY:
+            return {
+                "success": False,
+                "error_code": ErrorCode.POLICY_DENIED.value,
+                "error": "Unregistered tool",
+                "retryable": False,
+            }
 
-    # 4. Validate the stored arguments again
-    safe_arguments, error_code, error_message = _validate_with_error(
-        request.tool_name,
-        schema,
-        request.arguments
-    )
+        schema, operation = TOOL_REGISTRY[request.tool_name]
 
-    if safe_arguments is None:
-        return {
-            "success": False,
-            "error_code": error_code,
-            "error": error_message or "Approved request failed security validation",
-            "retryable": False,
-        }
-
-    # 5. Recheck policy before executing the approved write
-    policy = check_policy(
-        request.tool_name,
-        require_write_enabled=True
-    )
-
-    if not policy["allowed"]:
-
-        write_audit_log(
+        # 4. Validate the stored arguments again
+        safe_arguments, error_code, error_message = _validate_with_error(
             request.tool_name,
-            "BLOCKED",
-            "Policy rejected approved request"
+            schema,
+            request.arguments,
         )
 
-        return {
-            "success": False,
-            "error_code": ErrorCode.POLICY_DENIED.value,
-            "error": policy["reason"],
-            "retryable": False,
-        }
+        if safe_arguments is None:
+            return {
+                "success": False,
+                "error_code": error_code,
+                "error": error_message or "Approved request failed security validation",
+                "retryable": False,
+            }
+
+        # 5. Recheck policy before executing the approved write
+        policy = check_policy(
+            request.tool_name,
+            require_write_enabled=True,
+        )
+
+        if not isinstance(policy, dict) or not policy.get("allowed", False):
+            reason = (
+                policy.get("reason", "Policy rejected approved request")
+                if isinstance(policy, dict)
+                else "Policy rejected approved request"
+            )
+            write_audit_log(
+                request.tool_name,
+                "BLOCKED",
+                "Policy rejected approved request",
+            )
+
+            return {
+                "success": False,
+                "error_code": ErrorCode.POLICY_DENIED.value,
+                "error": reason,
+                "retryable": False,
+            }
+    except Exception:
+        return _fail_closed_response("notion_execute_approved_request")
 
     # 6. Execute the approved operation
     try:
-
         result = operation(**safe_arguments)
 
         # 7. Mark request as executed
-        execution_status = approval_manager.mark_executed(
-            approval_id
-        )
+        execution_status = approval_manager.mark_executed(approval_id)
 
         if not execution_status["success"]:
             return {
@@ -350,24 +425,23 @@ def execute_approved_request(approval_id: str):
         write_audit_log(
             request.tool_name,
             "EXECUTED",
-            "Human-approved operation executed successfully"
+            "Human-approved operation executed successfully",
         )
 
         return {
             "success": True,
             "message": "Approved operation executed successfully",
             "approval_id": approval_id,
-            "data": result
+            "data": redact_data(result),
         }
 
     except Exception as exc:
-
         error_code, safe_message, retryable = _classify_execution_exception(exc)
 
         write_audit_log(
             request.tool_name,
             "ERROR",
-            f"Approved operation failed ({error_code})"
+            f"Approved operation failed ({error_code})",
         )
 
         return {
