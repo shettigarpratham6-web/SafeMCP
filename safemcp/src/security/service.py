@@ -256,6 +256,7 @@ def secure_execute(
             approval = approval_manager.create_request(
                 tool_name,
                 safe_arguments,
+                requester=client_id,
             )
             write_audit_log(
                 tool_name,
@@ -267,6 +268,10 @@ def secure_execute(
                 "approval_required": True,
                 "approval_id": approval["approval_id"],
                 "status": approval.get("status", ApprovalStatus.PENDING.value),
+                "tool_name": approval["tool_name"],
+                "arguments": redact_data(approval["arguments"]),
+                "requester": approval["requester"],
+                "requested_action": approval["requested_action"],
                 "message": "Operation is waiting for human approval",
             }
 
@@ -468,6 +473,7 @@ def execute_approved_request(approval_id: str, client_id: str = "default"):
         }
 
     except Exception as exc:
+        approval_manager.mark_failed(approval_id)
         error_code, safe_message, retryable = _classify_execution_exception(exc)
 
         write_audit_log(

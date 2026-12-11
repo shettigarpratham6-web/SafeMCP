@@ -78,6 +78,10 @@ def format_tool_execution_result(
             "approval_required": True,
             "approval_id": result.get("approval_id"),
             "status": result.get("status", "PENDING"),
+            "tool_name": result.get("tool_name"),
+            "arguments": result.get("arguments"),
+            "requester": result.get("requester"),
+            "requested_action": result.get("requested_action"),
         }
         payload = error_response(
             code=ErrorCode.APPROVAL_REQUIRED,

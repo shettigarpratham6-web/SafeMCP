@@ -40,8 +40,12 @@ class _ApprovalStore:
 
 class ApprovalManager:
 
-    def __init__(self, expiry_minutes: int = 10, db_path: str | None = None):
-        self.expiry_minutes = expiry_minutes
+    def __init__(self, expiry_minutes: int | None = None, db_path: str | None = None):
+        self.expiry_minutes = (
+            expiry_minutes
+            if expiry_minutes is not None
+            else int(getattr(settings, "approval_expiry_minutes", 10))
+        )
         self.db_path = db_path or settings.approval_db_path
         os.makedirs(os.path.dirname(self.db_path) or ".", exist_ok=True)
         self._init_db()
@@ -60,6 +64,8 @@ class ApprovalManager:
                     approval_id TEXT PRIMARY KEY,
                     tool_name TEXT NOT NULL,
                     arguments TEXT NOT NULL,
+                    requester TEXT NOT NULL DEFAULT 'default',
+                    requested_action TEXT NOT NULL DEFAULT '',
                     status TEXT NOT NULL,
                     created_at TEXT NOT NULL,
                     expires_at TEXT NOT NULL,
@@ -67,13 +73,29 @@ class ApprovalManager:
                 )
                 """
             )
+            cols = {row["name"] for row in conn.execute("PRAGMA table_info(approvals)").fetchall()}
+            if "requester" not in cols:
+                conn.execute("ALTER TABLE approvals ADD COLUMN requester TEXT NOT NULL DEFAULT 'default'")
+            if "requested_action" not in cols:
+                conn.execute("ALTER TABLE approvals ADD COLUMN requested_action TEXT NOT NULL DEFAULT ''")
+
+    @staticmethod
+    def _describe_action(tool_name: str, arguments: dict) -> str:
+        if tool_name == "notion_create_page":
+            return f"Create Notion page '{arguments.get('title', '')}'"
+        if tool_name == "notion_update_page":
+            return f"Update Notion page title to '{arguments.get('new_title', '')}'"
+        return f"Execute {tool_name}"
 
     @staticmethod
     def _row_to_request(row: sqlite3.Row) -> ApprovalRequest:
+        keys = row.keys()
         return ApprovalRequest(
             approval_id=row["approval_id"],
             tool_name=row["tool_name"],
             arguments=json.loads(row["arguments"]),
+            requester=row["requester"] if "requester" in keys else "default",
+            requested_action=row["requested_action"] if "requested_action" in keys else "",
             status=ApprovalStatus(row["status"]),
             created_at=datetime.fromisoformat(row["created_at"]),
             expires_at=datetime.fromisoformat(row["expires_at"]),
@@ -104,23 +126,35 @@ class ApprovalManager:
                 ),
             )
 
-    def create_request(self, tool_name: str, arguments: dict):
+    def create_request(
+        self,
+        tool_name: str,
+        arguments: dict,
+        requester: str = "default",
+        requested_action: str | None = None,
+    ):
+        action = requested_action or self._describe_action(tool_name, arguments)
         request = ApprovalRequest(
             tool_name=tool_name,
             arguments=arguments,
+            requester=requester,
+            requested_action=action,
             expires_at=datetime.now(timezone.utc) + timedelta(minutes=self.expiry_minutes),
         )
         with self._connect() as conn:
             conn.execute(
                 """
                 INSERT INTO approvals (
-                    approval_id, tool_name, arguments, status, created_at, expires_at, reviewed_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    approval_id, tool_name, arguments, requester, requested_action,
+                    status, created_at, expires_at, reviewed_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     request.approval_id,
                     request.tool_name,
                     json.dumps(request.arguments),
+                    request.requester,
+                    request.requested_action,
                     request.status.value,
                     request.created_at.isoformat(),
                     request.expires_at.isoformat(),
@@ -245,6 +279,38 @@ class ApprovalManager:
         return {
             "success": True,
             "message": "Request marked as executed",
+            "approval_id": approval_id,
+        }
+
+    def mark_failed(self, approval_id: str):
+        request = self.get_request(approval_id)
+        if request is None:
+            return {"success": False, "error": "Approval request not found"}
+
+        if request.status != ApprovalStatus.APPROVED:
+            return {"success": False, "error": "Request is not approved"}
+
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                UPDATE approvals
+                SET status = ?, reviewed_at = ?
+                WHERE approval_id = ? AND status = ?
+                """,
+                (
+                    ApprovalStatus.FAILED.value,
+                    now,
+                    approval_id,
+                    ApprovalStatus.APPROVED.value,
+                ),
+            )
+        if cur.rowcount == 0:
+            return {"success": False, "error": "Request is not approved"}
+
+        return {
+            "success": True,
+            "message": "Request marked as failed",
             "approval_id": approval_id,
         }
 

@@ -10,6 +10,7 @@ class ApprovalStatus(str, Enum):
     APPROVED = "APPROVED"
     REJECTED = "REJECTED"
     EXPIRED = "EXPIRED"
+    FAILED = "FAILED"
     EXECUTED = "EXECUTED"
 
 
@@ -18,6 +19,8 @@ class ApprovalRequest(BaseModel):
 
     tool_name: str
     arguments: dict
+    requester: str = "default"
+    requested_action: str = ""
 
     status: ApprovalStatus = ApprovalStatus.PENDING
 
