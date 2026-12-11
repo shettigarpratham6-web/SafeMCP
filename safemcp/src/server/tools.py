@@ -28,7 +28,7 @@ from src.security.schemas import (
 
 from src.security.approval import approval_manager
 from src.security.audit import write_audit_log
-from src.security.policy import check_policy
+from src.security.policy import authorize_client, check_policy
 from src.security.rate_limit import rate_limiter
 from src.security.redaction import redact_data
 from src.utils.responses import ErrorCode, format_tool_execution_result
@@ -279,6 +279,17 @@ def _hitl_preflight(tool_name: str, approval_id: str | None = None) -> tuple[str
         policy = check_policy(tool_name)
         if not isinstance(policy, dict) or not policy.get("allowed", False):
             reason = policy.get("reason", "Operation denied by policy") if isinstance(policy, dict) else "Operation denied by policy"
+            write_audit_log(tool_name, "BLOCKED", reason)
+            return None, {
+                "success": False,
+                "error_code": ErrorCode.POLICY_DENIED.value,
+                "error": reason,
+                "retryable": False,
+            }
+
+        auth = authorize_client(tool_name, "default")
+        if not isinstance(auth, dict) or not auth.get("allowed", False):
+            reason = auth.get("reason", "Client is not authorized") if isinstance(auth, dict) else "Client is not authorized"
             write_audit_log(tool_name, "BLOCKED", reason)
             return None, {
                 "success": False,

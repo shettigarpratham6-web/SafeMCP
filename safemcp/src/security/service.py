@@ -20,6 +20,7 @@ from src.security.policy import (
     READ_TOOLS,
     WRITE_TOOLS,
     ToolPermission,
+    authorize_client,
     check_policy,
     get_tool_permission,
 )
@@ -233,6 +234,22 @@ def secure_execute(
                 "retryable": False,
             }
 
+        # 2b. Check client-level & least-privilege role authorization
+        auth = authorize_client(tool_name, client_id)
+        if not isinstance(auth, dict) or not auth.get("allowed", False):
+            reason = (
+                auth.get("reason", "Client is not authorized")
+                if isinstance(auth, dict)
+                else "Client is not authorized"
+            )
+            write_audit_log(tool_name, "BLOCKED", reason)
+            return {
+                "success": False,
+                "error_code": ErrorCode.POLICY_DENIED.value,
+                "error": reason,
+                "retryable": False,
+            }
+
         # 3. Enforce tool-level access control: write tools must go through HITL
         permission = get_tool_permission(tool_name)
         if tool_name in WRITE_TOOLS or permission == ToolPermission.WRITE:
@@ -381,7 +398,7 @@ def execute_approved_request(approval_id: str, client_id: str = "default"):
                 "retryable": False,
             }
 
-        # 5. Recheck policy before executing the approved write
+        # 5. Recheck policy and client authorization before executing the approved write
         policy = check_policy(
             request.tool_name,
             require_write_enabled=True,
@@ -399,6 +416,21 @@ def execute_approved_request(approval_id: str, client_id: str = "default"):
                 "Policy rejected approved request",
             )
 
+            return {
+                "success": False,
+                "error_code": ErrorCode.POLICY_DENIED.value,
+                "error": reason,
+                "retryable": False,
+            }
+
+        auth = authorize_client("notion_execute_approved_request", client_id)
+        if not isinstance(auth, dict) or not auth.get("allowed", False):
+            reason = (
+                auth.get("reason", "Client is not authorized")
+                if isinstance(auth, dict)
+                else "Client is not authorized"
+            )
+            write_audit_log(request.tool_name, "BLOCKED", reason)
             return {
                 "success": False,
                 "error_code": ErrorCode.POLICY_DENIED.value,
