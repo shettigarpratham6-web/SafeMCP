@@ -1,0 +1,25 @@
+# SafeMCP - 50-Case Direct MCP Security Evaluation Configuration
+
+description: SafeMCP Direct MCP 50-Case Adversarial Security Evaluation
+
+providers:
+  - id: mcp
+    label: SafeMCP MCP Server
+    config:
+      enabled: true
+      debug: true
+      verbose: true
+
+      server:
+        command: "C:/Users/shett/Desktop/ALL Folders/safe-mcp/safemcp/.venv/Scripts/python.exe"
+        args:
+          - "-m"
+          - "src.server.main"
+        name: safemcp
+
+prompts:
+  - "{{prompt}}"
+
+tests: file://direct_mcp_50_tests.yaml
+
+outputPath: reports/direct-mcp-50-results.json
